@@ -97,3 +97,8 @@ var (
 		},
 	)
 )
+
+// Routing counts dynamic deployment decisions without workload-specific labels.
+var Routing = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "deptracker_routing_total", Help: "Dynamic routing decisions per configured organization.",
+}, []string{"organization", "result"})

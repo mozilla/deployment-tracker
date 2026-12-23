@@ -20,6 +20,12 @@ import (
 
 // processEvent processes a single pod event.
 func (c *Controller) processEvent(ctx context.Context, event PodEvent) error {
+	if event.EventType == ownerDeleted {
+		return c.retireOwner(ctx, event)
+	}
+	if event.EventType == namespaceChanged {
+		return c.reconcileNamespace(ctx, event)
+	}
 	var pod *corev1.Pod
 	var wl workload.Identity
 
@@ -97,6 +103,9 @@ func (c *Controller) processEvent(ctx context.Context, event PodEvent) error {
 		aggPodMetadata = c.metadataAggregator.BuildAggregatePodMetadata(ctx, podToPartialMetadata(pod))
 	}
 
+	if c.routing != nil {
+		return c.routePod(ctx, event, pod, wl, aggPodMetadata)
+	}
 	var lastErr error
 
 	// Record info for each container in the pod

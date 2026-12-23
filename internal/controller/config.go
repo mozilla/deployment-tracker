@@ -29,6 +29,8 @@ type Config struct {
 	GHAppPrivateKey     []byte
 	GHAppPrivateKeyPath string
 	Organization        string
+	Organizations       []string
+	NamespaceLabel      string
 	// BulkClusterSync enables the async cluster job endpoint for startup
 	// state sync. When false, startup sync is skipped and only individual
 	// PostOne calls are used.

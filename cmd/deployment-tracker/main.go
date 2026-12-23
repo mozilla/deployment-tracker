@@ -96,6 +96,7 @@ func main() {
 		GHAppPrivateKey:     ghAppPrivateKey,
 		GHAppPrivateKeyPath: getEnvOrDefault("GH_APP_PRIV_KEY_PATH", ""),
 		Organization:        os.Getenv("GITHUB_ORG"),
+		NamespaceLabel:      os.Getenv("LOGICAL_ENVIRONMENT_NAMESPACE_LABEL"),
 		BulkClusterSync:     strings.EqualFold(getEnvOrDefault("BULK_CLUSTER_SYNC", "true"), "true"),
 	}
 
@@ -111,19 +112,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	if cntrlCfg.LogicalEnvironment == "" {
-		slog.Error("Logical environment is required")
-		os.Exit(1)
+	if orgs := os.Getenv("GITHUB_ORGS"); orgs != "" {
+		cntrlCfg.Organizations = strings.Split(orgs, ",")
 	}
 	if cntrlCfg.Cluster == "" {
 		slog.Error("Cluster is required")
 		os.Exit(1)
 	}
-	if cntrlCfg.Organization == "" {
-		slog.Error("Organization is required")
-		os.Exit(1)
-	}
-
 	k8sCfg, err := createK8sConfig(kubeconfig)
 	if err != nil {
 		slog.Error("Failed to create Kubernetes config",

@@ -72,16 +72,19 @@ type workloadResolver interface {
 
 // PodEvent represents a pod event to be processed.
 type PodEvent struct {
-	Key        string
-	EventType  string
-	DeletedPod *corev1.Pod // Only populated for delete events
+	Owner        workload.Identity
+	Organization string
+	Key          string
+	EventType    string
+	DeletedPod   *corev1.Pod // Only populated for delete events
 }
 
 // Controller is the Kubernetes controller for tracking deployments.
 type Controller struct {
+	routing            *routing
 	informerFactory    informers.SharedInformerFactory
 	podInformer        cache.SharedIndexInformer
-	workqueue          workqueue.TypedRateLimitingInterface[PodEvent]
+	workqueue          eventQueue
 	workloadResolver   workloadResolver
 	metadataAggregator podMetadataAggregator
 	apiClient          deploymentRecordPoster
@@ -103,8 +106,24 @@ type Controller struct {
 	syncing atomic.Bool
 }
 
+type eventQueue = workqueue.TypedRateLimitingInterface[PodEvent]
+
+func newEventQueue() eventQueue {
+	return workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[PodEvent]())
+}
+
 // New creates a new deployment tracker controller.
 func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregator, namespace string, excludeNamespaces string, cfg *Config) (*Controller, error) {
+	settings := *cfg
+	cfg = &settings
+	if err := cfg.validateRouting(); err != nil {
+		return nil, err
+	}
+	dynamic := cfg.NamespaceLabel != "" || len(cfg.Organizations) > 0
+	if dynamic && cfg.BulkClusterSync {
+		slog.Info("Using individual deployment requests for dynamic routing")
+		cfg.BulkClusterSync = false
+	}
 	// Create informer factory
 	informerFactory := createInformerFactory(clientset, namespace, excludeNamespaces)
 
@@ -135,36 +154,37 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 	}
 
 	// Create work queue with rate limiting
-	queue := workqueue.NewTypedRateLimitingQueue(
-		workqueue.DefaultTypedControllerRateLimiter[PodEvent](),
-	)
+	queue := newEventQueue()
 
-	// Create API client with optional token
-	clientOpts := []deploymentrecord.ClientOption{}
-	if cfg.APIToken != "" {
-		clientOpts = append(clientOpts, deploymentrecord.WithAPIToken(cfg.APIToken))
-	}
-	if cfg.GHAppID != "" &&
-		cfg.GHInstallID != "" &&
-		(len(cfg.GHAppPrivateKey) > 0 || cfg.GHAppPrivateKeyPath != "") {
-		clientOpts = append(clientOpts, deploymentrecord.WithGHApp(
-			cfg.GHAppID,
-			cfg.GHInstallID,
-			cfg.GHAppPrivateKey,
-			cfg.GHAppPrivateKeyPath,
-		))
-	}
-	clientOpts = append(clientOpts, deploymentrecord.WithTimeout(deploymentRecordClientTimeoutSeconds))
+	var apiClient *deploymentrecord.Client
+	var err error
+	if cfg.Organization != "" {
+		// Create API client with optional token
+		clientOpts := []deploymentrecord.ClientOption{}
+		if cfg.APIToken != "" {
+			clientOpts = append(clientOpts, deploymentrecord.WithAPIToken(cfg.APIToken))
+		}
+		if cfg.GHAppID != "" &&
+			cfg.GHInstallID != "" &&
+			(len(cfg.GHAppPrivateKey) > 0 || cfg.GHAppPrivateKeyPath != "") {
+			clientOpts = append(clientOpts, deploymentrecord.WithGHApp(
+				cfg.GHAppID,
+				cfg.GHInstallID,
+				cfg.GHAppPrivateKey,
+				cfg.GHAppPrivateKeyPath,
+			))
+		}
+		clientOpts = append(clientOpts, deploymentrecord.WithTimeout(deploymentRecordClientTimeoutSeconds))
 
-	apiClient, err := deploymentrecord.NewClient(
-		cfg.BaseURL,
-		cfg.Organization,
-		clientOpts...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create API client: %w", err)
+		apiClient, err = deploymentrecord.NewClient(
+			cfg.BaseURL,
+			cfg.Organization,
+			clientOpts...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create API client: %w", err)
+		}
 	}
-
 	cntrl := &Controller{
 		informerFactory:     informerFactory,
 		podInformer:         podInformer,
@@ -176,6 +196,17 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 		observedDeployments: amcache.NewExpiring(),
 		unknownArtifacts:    amcache.NewExpiring(),
 		informerSyncTimeout: informerSyncTimeoutDuration,
+	}
+	if dynamic {
+		if err := cntrl.configureRouting(); err != nil {
+			queue.ShutDown()
+			for _, d := range cntrl.routing.targets {
+				if d.queue != queue {
+					d.queue.ShutDown()
+				}
+			}
+			return nil, err
+		}
 	}
 	// Only gate informer events when bulk cluster sync is enabled.
 	// When disabled, all pods discovered during informer sync will be
@@ -209,7 +240,7 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 				// no error event we care about, so don't
 				// bother with handling it.
 				if err == nil {
-					queue.Add(PodEvent{
+					cntrl.enqueue(PodEvent{
 						Key:       key,
 						EventType: EventCreated,
 					})
@@ -221,7 +252,7 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 			if workload.IsTerminalPhase(pod) && workload.GetJobOwnerName(pod) != "" {
 				key, err := cache.MetaNamespaceKeyFunc(obj)
 				if err == nil {
-					queue.Add(PodEvent{
+					cntrl.enqueue(PodEvent{
 						Key:       key,
 						EventType: EventCreated,
 					})
@@ -272,7 +303,7 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 				// no error event we care about, so don't
 				// bother with handling it.
 				if err == nil {
-					queue.Add(PodEvent{
+					cntrl.enqueue(PodEvent{
 						Key:       key,
 						EventType: EventCreated,
 					})
@@ -284,7 +315,7 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 			if isJobTerminal {
 				key, err := cache.MetaNamespaceKeyFunc(newObj)
 				if err == nil {
-					queue.Add(PodEvent{
+					cntrl.enqueue(PodEvent{
 						Key:       key,
 						EventType: EventCreated,
 					})
@@ -315,7 +346,7 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 			// no error event we care about, so don't
 			// bother with handling it.
 			if err == nil {
-				queue.Add(PodEvent{
+				cntrl.enqueue(PodEvent{
 					Key:        key,
 					EventType:  EventDeleted,
 					DeletedPod: pod,
@@ -333,7 +364,19 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 // Run starts the controller.
 func (c *Controller) Run(ctx context.Context, workers int) error {
 	defer runtime.HandleCrash()
-	defer c.workqueue.ShutDown()
+	queues := []eventQueue{c.workqueue}
+	if c.routing != nil {
+		for _, d := range c.routing.targets {
+			if d.queue != c.workqueue {
+				queues = append(queues, d.queue)
+			}
+		}
+	}
+	defer func() {
+		for _, q := range queues {
+			q.ShutDown()
+		}
+	}()
 
 	slog.Info("Starting informers")
 
@@ -357,6 +400,10 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	}
 	c.syncing.Store(false)
 	syncClusterPods := c.podInformer.GetIndexer().List()
+	if c.routing != nil && c.routing.app != nil {
+		c.refresh(ctx, syncClusterPods)
+		go c.refreshLoop(ctx)
+	}
 	err := c.processSyncEvents(ctx, syncClusterPods)
 	if err != nil {
 		return fmt.Errorf("sync events failed: %w", err)
@@ -367,8 +414,13 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	)
 
 	// Start workers
-	for i := 0; i < workers; i++ {
-		go wait.UntilWithContext(ctx, c.runWorker, time.Second)
+	for _, q := range queues {
+		for range workers {
+			go wait.UntilWithContext(ctx, func(ctx context.Context) {
+				for c.processNextItem(ctx, q) {
+				}
+			}, time.Second)
+		}
 	}
 
 	slog.Info("Controller started")
@@ -379,19 +431,13 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	return nil
 }
 
-// runWorker runs a worker to process items from the work queue.
-func (c *Controller) runWorker(ctx context.Context) {
-	for c.processNextItem(ctx) {
-	}
-}
-
 // processNextItem processes the next item from the work queue.
-func (c *Controller) processNextItem(ctx context.Context) bool {
-	event, shutdown := c.workqueue.Get()
+func (c *Controller) processNextItem(ctx context.Context, q eventQueue) bool {
+	event, shutdown := q.Get()
 	if shutdown {
 		return false
 	}
-	defer c.workqueue.Done(event)
+	defer q.Done(event)
 
 	start := time.Now()
 	err := c.processEvent(ctx, event)
@@ -401,7 +447,7 @@ func (c *Controller) processNextItem(ctx context.Context) bool {
 		dtmetrics.EventsProcessedOk.WithLabelValues(event.EventType).Inc()
 		dtmetrics.EventsProcessedTimer.WithLabelValues("ok").Observe(dur.Seconds())
 
-		c.workqueue.Forget(event)
+		q.Forget(event)
 		return true
 	}
 	dtmetrics.EventsProcessedTimer.WithLabelValues("failed").Observe(dur.Seconds())
@@ -410,9 +456,10 @@ func (c *Controller) processNextItem(ctx context.Context) bool {
 	// Requeue on error with rate limiting
 	slog.Error("Failed to process event, requeuing",
 		"event_key", event.Key,
+		"organization", event.Organization,
 		"error", err,
 	)
-	c.workqueue.AddRateLimited(event)
+	q.AddRateLimited(event)
 
 	return true
 }
