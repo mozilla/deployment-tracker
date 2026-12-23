@@ -32,6 +32,7 @@ var validOrgPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 // Client is an API client for posting deployment records.
 type Client struct {
+	strictSnapshots  bool
 	baseURL          string
 	org              string
 	httpClient       *http.Client
@@ -99,6 +100,9 @@ func WithRetries(retries int) ClientOption {
 		c.retries = retries
 	}
 }
+
+// WithStrictSnapshots asks GitHub to reject the entire snapshot if any entry is invalid.
+func WithStrictSnapshots() ClientOption { return func(c *Client) { c.strictSnapshots = true } }
 
 // WithAPIToken sets the API token for Bearer authentication.
 func WithAPIToken(token string) ClientOption {
@@ -270,7 +274,7 @@ func (c *Client) CreateClusterJob(ctx context.Context, records []*Record, cluste
 	jobURL := fmt.Sprintf("%s/orgs/%s/artifacts/metadata/deployment-record/cluster/%s/jobs",
 		c.baseURL, c.org, url.PathEscape(cluster))
 
-	body, err := buildClusterRequestBody(records)
+	body, err := buildClusterRequestBody(records, !c.strictSnapshots)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal records: %w", err)
 	}
@@ -579,7 +583,7 @@ func buildRequestBody(record *Record) ([]byte, error) {
 
 // buildClusterRequestBody count the total records, builds ClusterRecordsBody,
 // and returns []byte.
-func buildClusterRequestBody(records []*Record) ([]byte, error) {
+func buildClusterRequestBody(records []*Record, partialSuccess bool) ([]byte, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
@@ -606,7 +610,7 @@ func buildClusterRequestBody(records []*Record) ([]byte, error) {
 	return json.Marshal(ClusterRecordsBody{
 		LogicalEnvironment:  first.LogicalEnvironment,
 		PhysicalEnvironment: first.PhysicalEnvironment,
-		PartialSuccess:      true,
+		PartialSuccess:      partialSuccess,
 		Deployments:         deploymentRecords,
 	})
 }

@@ -30,7 +30,7 @@ type routing struct {
 }
 
 type lookupClient interface {
-	PostOne(context.Context, *deploymentrecord.Record) error
+	deploymentRecordPoster
 	Provenance(context.Context, []string) (map[string]bool, error)
 }
 

@@ -131,6 +131,10 @@ func (c *Controller) processSyncEvents(ctx context.Context, syncClusterPods []an
 		return nil
 	}
 
+	if c.routing != nil {
+		c.syncRouted(ctx, syncClusterPods)
+		return nil
+	}
 	syncRecords := c.makeSyncRecords(ctx, syncClusterPods)
 	if len(syncRecords) == 0 {
 		slog.Info("No sync records to post")

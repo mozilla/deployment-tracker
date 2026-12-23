@@ -112,12 +112,18 @@ Unmatched or unresolved active pods are retried after 15 minutes. A 404 is
 ambiguous, so monitor `deptracker_routing_total` for `unresolved`, `unavailable`
 and `lookup_error` results when diagnosing permissions or missing provenance.
 
-**Reconciliation.** Either option disables bulk deployment snapshots, even
-if `BULK_CLUSTER_SYNC=true`. GitHub accepts one environment per snapshot and
-cross-environment reconciliation has yet to be verified. Startup reports current
-pods individually. Previous destinations are held in memory. After downtime,
-compare GitHub records with live workloads and reconcile stale records before
-rollout. Avoid overlapping tracker instances for the same workloads.
+**Reconciliation.** With `BULK_CLUSTER_SYNC=true` (the default), cluster-wide
+watchers submit a startup snapshot for each nonempty combination of organization,
+cluster, logical environment and physical environment. GitHub can decommission
+deployments omitted from a snapshot. Run one tracker per scope and check namespace
+labels and installation access before upgrading. Set `BULK_CLUSTER_SYNC=false`
+to keep individual reporting. A namespace filter or exclusion disables snapshots.
+
+Dynamic routing requests all-or-nothing snapshots. Incomplete ownership lookups,
+missing digests, job conflicts and unconfirmed jobs fall back to individual
+reporting for the affected groups. Live changes still use individual requests.
+Empty groups cannot be submitted. If a group emptied during downtime or a
+snapshot was skipped, check for stale records in GitHub.
 
 ### Template Variables
 

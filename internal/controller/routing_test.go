@@ -57,8 +57,8 @@ func TestNamespaceTransition(t *testing.T) {
 	cfg.NamespaceLabel = "stage"
 	c, err := New(client, &mockMetadataAggregator{}, "", "", cfg)
 	require.NoError(t, err)
-	require.False(t, c.cfg.BulkClusterSync)
-	poster := &mockPoster{}
+	require.True(t, c.cfg.BulkClusterSync)
+	poster := &mockPoster{jobErr: errors.New("submission failed")}
 	c.routing.targets["example"].static = poster
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx, 2) }()
@@ -67,6 +67,7 @@ func TestNamespaceTransition(t *testing.T) {
 		require.Eventually(t, func() bool { return poster.getPostOneCalls() >= n }, 5*time.Second, 10*time.Millisecond)
 	}
 	waitFor(1)
+	require.Equal(t, 1, poster.getCreateClusterJobCalls())
 	for i, value := range []string{"stage", ""} {
 		ns = ns.DeepCopy()
 		ns.Labels["stage"] = value
@@ -158,6 +159,7 @@ func TestMultiOrgNamespaceDelivery(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
+	jobs := make(chan string, 2)
 	uploaded := make(chan deploymentrecord.Record, 4)
 	blocked := make(chan struct{})
 	release := make(chan struct{})
@@ -169,6 +171,14 @@ func TestMultiOrgNamespaceDelivery(t *testing.T) {
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"token": r.URL.Path, "expires_at": "2099-01-01T00:00:00Z"}))
 		case "/orgs/alpha/attestations/bulk-list", "/orgs/beta/attestations/bulk-list":
 			writeMockResponse(t, w, `{"attestations_subject_digests":{"sha256:abc":[{}]}}`)
+		case "/orgs/alpha/artifacts/metadata/deployment-record/cluster/test/jobs", "/orgs/beta/artifacts/metadata/deployment-record/cluster/test/jobs":
+			var body deploymentrecord.ClusterRecordsBody
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.False(t, body.PartialSuccess)
+			assert.Equal(t, "test", body.LogicalEnvironment)
+			assert.Len(t, body.Deployments, 1)
+			jobs <- r.URL.Path
+			w.WriteHeader(http.StatusConflict)
 		case "/orgs/beta/artifacts/metadata/deployment-record":
 			assert.Equal(t, "Bearer /app/installations/2/access_tokens", r.Header.Get("Authorization"))
 			select {
@@ -217,6 +227,7 @@ func TestMultiOrgNamespaceDelivery(t *testing.T) {
 		}
 	}
 	wait("deployed")
+	require.Len(t, jobs, 2)
 	select {
 	case <-blocked:
 	case <-time.After(5 * time.Second):
@@ -241,6 +252,7 @@ func TestOwnerDeletedAfterScaleDown(t *testing.T) {
 	cfg := newTestController(nil).cfg
 	cfg.Organization = "example"
 	cfg.NamespaceLabel = "environment"
+	cfg.BulkClusterSync = false
 	c, err := New(k, &mockMetadataAggregator{}, "", "", cfg)
 	require.NoError(t, err)
 	poster := &mockPoster{}
