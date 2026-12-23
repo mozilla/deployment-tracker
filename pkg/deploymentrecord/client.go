@@ -363,6 +363,10 @@ func (c *Client) WaitForClusterJob(ctx context.Context, cluster string, jobID in
 }
 
 func (c *Client) doWithRetry(ctx context.Context, method, targetURL string, body []byte) ([]byte, int, error) {
+	return c.request(ctx, method, targetURL, body, nil)
+}
+
+func (c *Client) request(ctx context.Context, method, targetURL string, body []byte, link *string) ([]byte, int, error) {
 	var bodyReader *bytes.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
@@ -429,6 +433,9 @@ func (c *Client) doWithRetry(ctx context.Context, method, targetURL string, body
 			continue
 		}
 
+		if link != nil {
+			*link = resp.Header.Get("Link")
+		}
 		// Drain and close response body to enable connection reuse.
 		// Limit to 10MB to prevent unbounded memory allocation.
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
@@ -576,11 +583,18 @@ func buildClusterRequestBody(records []*Record) ([]byte, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
+	var first *Record
 	deploymentRecords := []BaseRecord{}
 
 	for _, r := range records {
 		if r == nil {
 			continue
+		}
+		if first == nil {
+			first = r
+		}
+		if first.LogicalEnvironment != r.LogicalEnvironment || first.PhysicalEnvironment != r.PhysicalEnvironment || first.Cluster != r.Cluster {
+			return nil, errors.New("cannot mix environments or clusters in a deployment job")
 		}
 		deploymentRecords = append(deploymentRecords, r.BaseRecord)
 	}
@@ -590,8 +604,8 @@ func buildClusterRequestBody(records []*Record) ([]byte, error) {
 	}
 
 	return json.Marshal(ClusterRecordsBody{
-		LogicalEnvironment:  records[0].LogicalEnvironment,
-		PhysicalEnvironment: records[0].PhysicalEnvironment,
+		LogicalEnvironment:  first.LogicalEnvironment,
+		PhysicalEnvironment: first.PhysicalEnvironment,
 		PartialSuccess:      true,
 		Deployments:         deploymentRecords,
 	})
