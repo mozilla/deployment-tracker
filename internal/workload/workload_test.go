@@ -4,8 +4,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	appslisters "k8s.io/client-go/listers/apps/v1"
+	batchlisters "k8s.io/client-go/listers/batch/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestHasSupportedOwner(t *testing.T) {
@@ -412,4 +418,157 @@ func TestResolve_NoOwner(t *testing.T) {
 	ref := r.Resolve(pod)
 	assert.Empty(t, ref.Name)
 	assert.Empty(t, ref.Kind)
+}
+
+func TestIsActive_Deployment(t *testing.T) {
+	t.Parallel()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	activeDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "active-dep",
+			Namespace: "default",
+		},
+	}
+	now := metav1.Now()
+	terminatingDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "terminating-dep",
+			Namespace:         "default",
+			DeletionTimestamp: &now,
+		},
+	}
+	require.NoError(t, indexer.Add(activeDep))
+	require.NoError(t, indexer.Add(terminatingDep))
+
+	r := NewResolver(appslisters.NewDeploymentLister(indexer), nil, nil, nil, nil)
+	assert.True(t, r.IsActive("default", Identity{Name: "active-dep", Kind: "Deployment"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "terminating-dep", Kind: "Deployment"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "nonexistent", Kind: "Deployment"}))
+}
+
+func TestIsActive_DaemonSet(t *testing.T) {
+	t.Parallel()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	activeDS := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "active-ds",
+			Namespace: "default",
+		},
+	}
+	now := metav1.Now()
+	terminatingDS := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "terminating-ds",
+			Namespace:         "default",
+			DeletionTimestamp: &now,
+		},
+	}
+	require.NoError(t, indexer.Add(activeDS))
+	require.NoError(t, indexer.Add(terminatingDS))
+
+	r := NewResolver(nil, appslisters.NewDaemonSetLister(indexer), nil, nil, nil)
+	assert.True(t, r.IsActive("default", Identity{Name: "active-ds", Kind: "DaemonSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "terminating-ds", Kind: "DaemonSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "nonexistent", Kind: "DaemonSet"}))
+}
+
+func TestIsActive_StatefulSet(t *testing.T) {
+	t.Parallel()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	activeSS := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "active-ss",
+			Namespace: "default",
+		},
+	}
+	now := metav1.Now()
+	terminatingSS := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "terminating-ss",
+			Namespace:         "default",
+			DeletionTimestamp: &now,
+		},
+	}
+	require.NoError(t, indexer.Add(activeSS))
+	require.NoError(t, indexer.Add(terminatingSS))
+
+	r := NewResolver(nil, nil, appslisters.NewStatefulSetLister(indexer), nil, nil)
+	assert.True(t, r.IsActive("default", Identity{Name: "active-ss", Kind: "StatefulSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "terminating-ss", Kind: "StatefulSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "nonexistent", Kind: "StatefulSet"}))
+}
+
+func TestIsActive_Job(t *testing.T) {
+	t.Parallel()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	activeJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "active-job",
+			Namespace: "default",
+		},
+	}
+	now := metav1.Now()
+	terminatingJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "terminating-job",
+			Namespace:         "default",
+			DeletionTimestamp: &now,
+		},
+	}
+	require.NoError(t, indexer.Add(activeJob))
+	require.NoError(t, indexer.Add(terminatingJob))
+
+	r := NewResolver(nil, nil, nil, batchlisters.NewJobLister(indexer), nil)
+	assert.True(t, r.IsActive("default", Identity{Name: "active-job", Kind: "Job"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "terminating-job", Kind: "Job"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "nonexistent", Kind: "Job"}))
+}
+
+func TestIsActive_CronJob(t *testing.T) {
+	t.Parallel()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	activeCronJob := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "active-cronjob",
+			Namespace: "default",
+		},
+	}
+	now := metav1.Now()
+	terminatingCronJob := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "terminating-cronjob",
+			Namespace:         "default",
+			DeletionTimestamp: &now,
+		},
+	}
+	require.NoError(t, indexer.Add(activeCronJob))
+	require.NoError(t, indexer.Add(terminatingCronJob))
+
+	r := NewResolver(nil, nil, nil, nil, batchlisters.NewCronJobLister(indexer))
+	assert.True(t, r.IsActive("default", Identity{Name: "active-cronjob", Kind: "CronJob"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "terminating-cronjob", Kind: "CronJob"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "nonexistent", Kind: "CronJob"}))
+}
+
+func TestIsActive_NilListersAndUnknownKind(t *testing.T) {
+	t.Parallel()
+	r := &Resolver{}
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "Deployment"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "DaemonSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "StatefulSet"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "Job"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "CronJob"}))
+	assert.False(t, r.IsActive("default", Identity{Name: "test", Kind: "UnknownKind"}))
+}
+
+func TestMissingJobTerminatingCronJob(t *testing.T) {
+	idx := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	jobs := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	now := metav1.Now()
+	require.NoError(t, idx.Add(&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "nightly", DeletionTimestamp: &now}}))
+	r := NewResolver(nil, nil, nil, batchlisters.NewJobLister(jobs), batchlisters.NewCronJobLister(idx))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "nightly-12345678"}}}}
+	id := r.Resolve(pod)
+	assert.Equal(t, Identity{Kind: "CronJob", Name: "nightly"}, id)
+	assert.False(t, r.IsActive("default", id))
 }

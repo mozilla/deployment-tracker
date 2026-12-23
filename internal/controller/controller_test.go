@@ -24,6 +24,7 @@ import (
 
 // mockPoster records all PostOne calls and returns a configurable error.
 type mockPoster struct {
+	records            []deploymentrecord.Record
 	mu                 sync.Mutex
 	calls              int
 	clusterRecordCount int
@@ -36,10 +37,11 @@ type mockPoster struct {
 	jobWaitErr         error
 }
 
-func (m *mockPoster) PostOne(_ context.Context, _ *deploymentrecord.Record) error {
+func (m *mockPoster) PostOne(_ context.Context, record *deploymentrecord.Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls++
+	m.records = append(m.records, *record)
 	return m.lastErr
 }
 
