@@ -15,6 +15,7 @@ import (
 	"github.com/github/deployment-tracker/pkg/dtmetrics"
 	amcache "k8s.io/apimachinery/pkg/util/cache"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/runtime"
@@ -117,6 +118,21 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 		informerFactory.Batch().V1().Jobs().Lister(),
 		informerFactory.Batch().V1().CronJobs().Lister(),
 	)
+
+	// Job cleanup can overtake pod processing, even before the first pod
+	// event reaches a worker. Refresh the ownership hint at deletion too.
+	rememberJob := func(obj any) {
+		if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+			obj = tombstone.Obj
+		}
+		if job, ok := obj.(*batchv1.Job); ok {
+			resolver.RememberJob(job)
+		}
+	}
+	jobHandler := cache.ResourceEventHandlerFuncs{AddFunc: rememberJob, DeleteFunc: rememberJob}
+	if _, err := informerFactory.Batch().V1().Jobs().Informer().AddEventHandler(jobHandler); err != nil {
+		return nil, fmt.Errorf("watch Job ownership: %w", err)
+	}
 
 	// Create work queue with rate limiting
 	queue := workqueue.NewTypedRateLimitingQueue(

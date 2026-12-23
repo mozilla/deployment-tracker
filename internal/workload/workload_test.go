@@ -572,3 +572,31 @@ func TestMissingJobTerminatingCronJob(t *testing.T) {
 	assert.Equal(t, Identity{Kind: "CronJob", Name: "nightly"}, id)
 	assert.False(t, r.IsActive("default", id))
 }
+
+func TestCronJobIdentityAfterBothOwnersDisappear(t *testing.T) {
+	t.Parallel()
+	jobs := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	crons := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	resolver := NewResolver(nil, nil, nil, batchlisters.NewJobLister(jobs), batchlisters.NewCronJobLister(crons))
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "my-cronjob", UID: "parent"}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "my-cronjob-28485240", UID: "original", OwnerReferences: []metav1.OwnerReference{{Kind: "CronJob", Name: cron.Name, UID: cron.UID}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: job.Name, UID: job.UID}}}}
+	require.NoError(t, crons.Add(cron))
+	require.NoError(t, jobs.Add(job))
+	want := Identity{Kind: "CronJob", Name: cron.Name}
+	require.Equal(t, want, resolver.Resolve(pod))
+	require.NoError(t, crons.Delete(cron))
+	require.NoError(t, jobs.Delete(job))
+	require.Equal(t, want, resolver.Resolve(pod))
+	require.False(t, resolver.IsActive("ns", want))
+
+	// A new standalone Job reusing the same name must not change the old pod's owner.
+	replacement := job.DeepCopy()
+	replacement.UID = "replacement"
+	replacement.OwnerReferences = nil
+	require.NoError(t, jobs.Add(replacement))
+	require.Equal(t, want, resolver.Resolve(pod))
+	other := pod.DeepCopy()
+	other.OwnerReferences[0].UID = replacement.UID
+	require.Equal(t, Identity{Kind: "Job", Name: job.Name}, resolver.Resolve(other))
+}

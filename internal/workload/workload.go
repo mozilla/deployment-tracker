@@ -3,9 +3,14 @@ package workload
 import (
 	"log/slog"
 	"strings"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	amcache "k8s.io/apimachinery/pkg/util/cache"
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	batchlisters "k8s.io/client-go/listers/batch/v1"
 )
@@ -19,6 +24,7 @@ type Identity struct {
 // Resolver resolves pod ownership and checks workload liveness
 // using Kubernetes informer caches.
 type Resolver struct {
+	recentJobs        *amcache.LRUExpireCache
 	deploymentLister  appslisters.DeploymentLister
 	daemonSetLister   appslisters.DaemonSetLister
 	statefulSetLister appslisters.StatefulSetLister
@@ -35,6 +41,7 @@ func NewResolver(
 	cronJobLister batchlisters.CronJobLister,
 ) *Resolver {
 	return &Resolver{
+		recentJobs:        amcache.NewLRUExpireCache(10000),
 		deploymentLister:  deploymentLister,
 		daemonSetLister:   daemonSetLister,
 		statefulSetLister: statefulSetLister,
@@ -61,12 +68,12 @@ func (r *Resolver) Resolve(pod *corev1.Pod) Identity {
 	}
 
 	// Check for Job
-	jobName := GetJobOwnerName(pod)
-	if jobName == "" {
-		return Identity{}
+	for _, owner := range pod.OwnerReferences {
+		if owner.Kind == "Job" {
+			return r.resolveJobWorkload(pod.Namespace, owner)
+		}
 	}
-
-	return r.resolveJobWorkload(pod.Namespace, jobName)
+	return Identity{}
 }
 
 // IsActive checks whether the parent workload is present and not terminating
@@ -103,18 +110,40 @@ func (r *Resolver) IsActive(namespace string, ref Identity) bool {
 	}
 }
 
-// resolveJobWorkload determines whether a Job is owned by a CronJob or is standalone.
-func (r *Resolver) resolveJobWorkload(namespace, jobName string) Identity {
-	// Try to look up the Job to check for CronJob ownership
+type jobKey struct {
+	namespace, name string
+	uid             types.UID
+}
+
+// RememberJob preserves ownership across independent Job and Pod watch streams.
+// Keep only the identity, never the Job object or its liveness.
+func (r *Resolver) RememberJob(job *batchv1.Job) Identity {
+	id := Identity{Name: job.Name, Kind: "Job"}
+	for _, owner := range job.OwnerReferences {
+		if owner.Kind == "CronJob" {
+			id = Identity{Name: owner.Name, Kind: "CronJob"}
+			break
+		}
+	}
+	if job.UID != "" {
+		r.recentJobs.Add(jobKey{job.Namespace, job.Name, job.UID}, id, 15*time.Minute)
+	}
+	return id
+}
+
+func (r *Resolver) resolveJobWorkload(namespace string, ref metav1.OwnerReference) Identity {
+	jobName := ref.Name
 	if r.jobLister != nil {
 		job, err := r.jobLister.Jobs(namespace).Get(jobName)
-		if err == nil {
-			for _, owner := range job.OwnerReferences {
-				if owner.Kind == "CronJob" {
-					return Identity{Name: owner.Name, Kind: "CronJob"}
-				}
+		if err == nil && (ref.UID == "" || job.UID == ref.UID) {
+			return r.RememberJob(job)
+		}
+	}
+	if ref.UID != "" && r.recentJobs != nil {
+		if cached, found := r.recentJobs.Get(jobKey{namespace, jobName, ref.UID}); found {
+			if id, ok := cached.(Identity); ok {
+				return id
 			}
-			return Identity{Name: jobName, Kind: "Job"}
 		}
 	}
 
