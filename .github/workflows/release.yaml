@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v*.*.*-mozilla.*'
 
 permissions:
   contents: read
@@ -13,7 +13,23 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Mozilla release tag
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-mozilla\.[1-9][0-9]*$ ]]
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+
   release:
+    needs: validate
     name: Build and Release OCI Image
     runs-on: ubuntu-latest
     permissions:
@@ -30,7 +46,7 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          # Extract the tag name (e.g., v1.0.0)
+          # Use the complete Mozilla release tag for the image.
           TAG=${GITHUB_REF#refs/tags/}
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
 
@@ -64,8 +80,12 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      - name: Update chart version
+      - name: Set chart version and image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          sed -i "s|^  repository:.*|  repository: $REGISTRY/$IMAGE_NAME|; s|^  digest:.*|  digest: $DIGEST|" deploy/charts/deployment-tracker/values.yaml
           VERSION=${GITHUB_REF#refs/tags/v}
           IMAGE_TAG=${GITHUB_REF#refs/tags/}
           sed -i "s/^version:.*/version: ${VERSION}/" deploy/charts/deployment-tracker/Chart.yaml
@@ -73,6 +93,16 @@ jobs:
 
       - name: Package Helm chart
         run: helm package deploy/charts/deployment-tracker
+
+      - name: Verify packaged image for static and dynamic routing
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          chart="deployment-tracker-${GITHUB_REF_NAME#v}.tgz"
+          for config in 'config.org=example,config.logicalEnvironment=dev' 'config.orgs={example},config.logicalEnvironmentNamespaceLabel=mozilla.org/environment,auth.githubApp.appId=1,auth.githubApp.privateKeySecret=example'; do
+            helm template tracker "$chart" --set "config.cluster=test,$config" > rendered.yaml
+            grep -Fx "          image: \"$REGISTRY/$IMAGE_NAME@$DIGEST\"" rendered.yaml
+          done
 
       - name: Log in to GHCR for Helm
         run: |
