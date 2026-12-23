@@ -15,6 +15,7 @@ metadata:
   name: deployment-tracker
 rules:
   - apiGroups: [""]
+    # Include "namespaces" here when using LOGICAL_ENVIRONMENT_NAMESPACE_LABEL.
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
@@ -71,6 +72,11 @@ spec:
           env:
             - name: DN_TEMPLATE
               value: "{{namespace}}/{{deploymentName}}/{{containerName}}"
+            # For App discovery replace GITHUB_ORG with GITHUB_ORGS (comma-separated),
+            # set GH_APP_ID and GH_APP_PRIVATE_KEY from a Secret, and use api.github.com.
+            # Optionally replace LOGICAL_ENVIRONMENT with the namespace label key:
+            # - name: LOGICAL_ENVIRONMENT_NAMESPACE_LABEL
+            #   value: "mozilla.org/environment"
             - name: GITHUB_ORG
               value: "test-org"
             - name: LOGICAL_ENVIRONMENT

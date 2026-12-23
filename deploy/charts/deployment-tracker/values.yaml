@@ -5,6 +5,8 @@ image:
   repository: ghcr.io/github/deployment-tracker
   # Overrides the image tag (default is the chart appVersion)
   tag: ""
+  # Optional immutable image digest, takes precedence over tag
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -14,10 +16,12 @@ fullnameOverride: ""
 
 # Controller configuration
 config:
-  # GitHub organization name (required)
+  # Single GitHub organization or an allowlist for discovery
   org: ""
-  # Logical environment name (required)
+  orgs: []
+  # Required unless a namespace label is configured
   logicalEnvironment: ""
+  logicalEnvironmentNamespaceLabel: ""
   # Cluster name (required)
   cluster: ""
   # Physical environment name

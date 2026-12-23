@@ -9,6 +9,9 @@ rules:
       - ""
     resources:
       - pods
+      {{- if .Values.config.logicalEnvironmentNamespaceLabel }}
+      - namespaces
+      {{- end }}
     verbs:
       - get
       - list

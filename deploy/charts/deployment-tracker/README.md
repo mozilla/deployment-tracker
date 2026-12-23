@@ -43,12 +43,36 @@ The following values **must** be set for the controller to function:
 
 | Value | Description |
 |-------|-------------|
-| `config.org` | GitHub organization name |
-| `config.logicalEnvironment` | Logical environment name (e.g., `production`, `staging`) |
+| `config.org` or `config.orgs` | Single organization or App allowlist |
+| `config.logicalEnvironment` or `config.logicalEnvironmentNamespaceLabel` | Static stage, namespace label, or both |
 | `config.cluster` | Kubernetes cluster name |
 
 At least one authentication method must be configured (see
 [Authentication](#authentication)).
+
+## Dynamic routing example
+
+```yaml
+config:
+  cluster: gke-nonprod
+  orgs: [mozilla, mozilla-services]
+  logicalEnvironmentNamespaceLabel: mozilla.org/environment
+auth:
+  githubApp:
+    appId: "6354417"
+    privateKeySecret: deployment-tracker-app
+```
+
+The Secret's `private-key` value must contain the base64-encoded PEM expected
+by `GH_APP_PRIVATE_KEY`. Omit `installId` when using `orgs`. Grant Attestations
+read and Artifact metadata write. The chart adds cluster-wide Namespace read
+permissions only when a label key is configured. Set `logicalEnvironment` to
+include unlabeled namespaces. Both dynamic options disable bulk deployment sync.
+See [routing and recovery](../../../README.md#dynamic-deployment-routing).
+
+Mozilla release packages pin `image.repository` and `image.digest` to the
+published image. The digest takes precedence over `image.tag`. To override a
+release by tag, explicitly clear `image.digest` and supply the new tag.
 
 ## Configuration
 
@@ -56,8 +80,10 @@ At least one authentication method must be configured (see
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `config.org` | GitHub organization name | `""` (required) |
-| `config.logicalEnvironment` | Logical environment name | `""` (required) |
+| `config.org` | Single organization | `""` |
+| `config.orgs` | App installation allowlist | `[]` |
+| `config.logicalEnvironment` | Static stage or fallback | `""` |
+| `config.logicalEnvironmentNamespaceLabel` | Namespace label key | `""` |
 | `config.cluster` | Cluster name | `""` (required) |
 | `config.physicalEnvironment` | Physical environment name | `""` |
 | `config.baseUrl` | API base URL | `api.github.com` |

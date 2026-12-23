@@ -1,3 +1,12 @@
+{{- if eq (empty .Values.config.org) (empty .Values.config.orgs) }}
+{{- fail "Set exactly one of config.org and config.orgs" }}
+{{- end }}
+{{- if and .Values.config.orgs (or (not (kindIs "slice" .Values.config.orgs)) .Values.auth.apiToken .Values.auth.apiTokenSecret .Values.auth.githubApp.installId (not .Values.auth.githubApp.appId) (eq (empty .Values.auth.githubApp.privateKey) (empty .Values.auth.githubApp.privateKeySecret))) }}
+{{- fail "config.orgs requires a list, an App ID, one private key source, and no installation ID or API token" }}
+{{- end }}
+{{- if not (or .Values.config.logicalEnvironment .Values.config.logicalEnvironmentNamespaceLabel) }}
+{{- fail "Set config.logicalEnvironment or config.logicalEnvironmentNamespaceLabel" }}
+{{- end }}
 {{- if and .Values.config.namespace .Values.config.excludeNamespaces }}
 {{- fail "config.namespace and config.excludeNamespaces are mutually exclusive and cannot both be set" }}
 {{- end }}
@@ -33,7 +42,11 @@ spec:
       dnsPolicy: ClusterFirst
       containers:
         - name: {{ .Chart.Name }}
+          {{- if .Values.image.digest }}
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          {{- else }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- $args := list }}
           {{- if .Values.config.namespace }}
@@ -55,10 +68,21 @@ spec:
             {{- end }}
           {{- end }}
           env:
+            {{- if .Values.config.orgs }}
+            - name: GITHUB_ORGS
+              value: {{ join "," .Values.config.orgs | quote }}
+            {{- else }}
             - name: GITHUB_ORG
-              value: {{ required "config.org is required" .Values.config.org | quote }}
+              value: {{ .Values.config.org | quote }}
+            {{- end }}
+            {{- if .Values.config.logicalEnvironmentNamespaceLabel }}
+            - name: LOGICAL_ENVIRONMENT_NAMESPACE_LABEL
+              value: {{ .Values.config.logicalEnvironmentNamespaceLabel | quote }}
+            {{- end }}
+            {{- if .Values.config.logicalEnvironment }}
             - name: LOGICAL_ENVIRONMENT
-              value: {{ required "config.logicalEnvironment is required" .Values.config.logicalEnvironment | quote }}
+              value: {{ .Values.config.logicalEnvironment | quote }}
+            {{- end }}
             - name: CLUSTER
               value: {{ required "config.cluster is required" .Values.config.cluster | quote }}
             {{- if .Values.config.physicalEnvironment }}
@@ -70,7 +94,7 @@ spec:
             - name: DN_TEMPLATE
               value: {{ .Values.config.dnTemplate | quote }}
             - name: BULK_CLUSTER_SYNC
-              value: {{ .Values.config.bulkClusterSync | quote }}
+              value: {{ and .Values.config.bulkClusterSync (not .Values.config.orgs) (not .Values.config.logicalEnvironmentNamespaceLabel) | quote }}
             {{- if .Values.auth.apiToken }}
             - name: API_TOKEN
               value: {{ .Values.auth.apiToken | quote }}

@@ -60,17 +60,64 @@ Two modes of authentication are supported:
 | Variable               | Description                                | Default                                              |
 |------------------------|--------------------------------------------|------------------------------------------------------|
 | `LOG_LEVEL`            | log level: DEBUG, INFO, WARN, ERROR        | `INFO`                                               |
-| `ORG`                  | GitHub organization name                   | (required)                                           |
+| `GITHUB_ORG` | Single organization with PAT or fixed installation | Required unless using `GITHUB_ORGS` |
+| `GITHUB_ORGS` | Comma-separated App installation allowlist | Unset                                           |
 | `BASE_URL`             | API base URL                               | `api.github.com`                                     |
 | `DN_TEMPLATE`          | Deployment name template                   | `{{namespace}}/{{deploymentName}}/{{containerName}}` |
-| `LOGICAL_ENVIRONMENT`  | Logical environment name                   | (required)                                           |
+| `LOGICAL_ENVIRONMENT` | Static stage or fallback | Required unless using a namespace label |
+| `LOGICAL_ENVIRONMENT_NAMESPACE_LABEL` | Namespace label containing the stage | Unset                                           |
 | `PHYSICAL_ENVIRONMENT` | Physical environment name                  | `""`                                                 |
 | `CLUSTER`              | Cluster name                               | (required)                                           |
 | `BULK_CLUSTER_SYNC`    | Bulk-sync cluster state at startup         | `true`                                               |
 | `API_TOKEN`            | API authentication token                   | `""`                                                 |
 | `GH_APP_ID`            | GitHub App ID                              | `""`                                                 |
 | `GH_INSTALL_ID`        | GitHub App installation ID                 | `""`                                                 |
-| `GH_APP_PRIV_KEY`      | Path to the private key for the GitHub app | `""`                                                 |
+| `GH_APP_PRIVATE_KEY` | Base64-encoded PEM private key | `""` |
+| `GH_APP_PRIV_KEY_PATH` | Path to the private key for the GitHub app | `""`                                                 |
+
+### Dynamic deployment routing
+
+Run one tracker per cluster. The two routing options work independently.
+For example, set these environment variables and mount the App private key
+from a Kubernetes Secret.
+
+```yaml
+GITHUB_ORGS: mozilla,mozilla-services
+GH_APP_ID: "6354417"
+GH_APP_PRIV_KEY_PATH: /secrets/github-app.pem
+CLUSTER: gke-nonprod
+PHYSICAL_ENVIRONMENT: us-west1
+LOGICAL_ENVIRONMENT_NAMESPACE_LABEL: mozilla.org/environment
+```
+
+**Stages.** Label Namespace objects, for example `mozilla.org/environment: stage`
+on `foo-stage`. A nonempty label overrides `LOGICAL_ENVIRONMENT`. Without a
+fallback the tracker skips unlabeled namespaces. Namespace changes retire
+previously reported records and requeue workloads. Allow the tracker to
+get, list and watch namespaces cluster-wide. Pod namespace filters still apply.
+
+**Organizations.** Choose either `GITHUB_ORG` or `GITHUB_ORGS`. The latter
+requires an App ID and one key source. Omit the installation ID and PAT.
+Grant Attestations read and Artifact metadata write on the relevant repositories.
+The tracker discovers active installations at startup and refreshes them hourly.
+It shares observed digests with each allowed installation and sends deployment
+metadata to **every** matching organization. Only include organizations trusted
+to receive this information. Each organization gets its own queue and worker pool.
+
+The tracker queries GitHub for provenance by exact digest, batching startup
+lookups. It does not pull registry images or independently verify signatures.
+Registry-only BuildKit attestations and OCI source labels do not establish a
+match. A platform digest may differ from an attested image index digest.
+Unmatched or unresolved active pods are retried after 15 minutes. A 404 is
+ambiguous, so monitor `deptracker_routing_total` for `unresolved`, `unavailable`
+and `lookup_error` results when diagnosing permissions or missing provenance.
+
+**Reconciliation.** Either option disables bulk deployment snapshots, even
+if `BULK_CLUSTER_SYNC=true`. GitHub accepts one environment per snapshot and
+cross-environment reconciliation has yet to be verified. Startup reports current
+pods individually. Previous destinations are held in memory. After downtime,
+compare GitHub records with live workloads and reconcile stale records before
+rollout. Avoid overlapping tracker instances for the same workloads.
 
 ### Template Variables
 
