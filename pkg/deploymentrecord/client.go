@@ -517,13 +517,13 @@ func (c *Client) waitForServerRateLimit(ctx context.Context) error {
 // setRetryAfter records a global backoff deadline.
 // Ensures deadline can only be extended, not shortened.
 func (c *Client) setRetryAfter(d time.Duration) {
-	newDeadline := time.Now().Add(d).UnixNano()
+	newDeadlineNano := time.Now().Add(d).UnixNano()
 	for {
 		current := c.rateLimitDeadline.Load()
-		if newDeadline <= current {
+		if newDeadlineNano <= current {
 			return
 		}
-		if c.rateLimitDeadline.CompareAndSwap(current, newDeadline) {
+		if c.rateLimitDeadline.CompareAndSwap(current, newDeadlineNano) {
 			return
 		}
 	}
