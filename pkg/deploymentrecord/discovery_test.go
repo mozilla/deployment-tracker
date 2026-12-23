@@ -79,7 +79,7 @@ func TestProvenanceErrors(t *testing.T) {
 
 func TestMixedEnvironmentBatch(t *testing.T) {
 	t.Parallel()
-	_, err := buildClusterRequestBody([]*Record{{LogicalEnvironment: "stage"}, {LogicalEnvironment: "dev"}})
+	_, err := buildClusterRequestBody([]*Record{{LogicalEnvironment: "stage"}, {LogicalEnvironment: "dev"}}, false)
 	require.Error(t, err)
 }
 
@@ -87,4 +87,25 @@ func writeMockResponse(t *testing.T, w http.ResponseWriter, body string) {
 	t.Helper()
 	_, err := io.WriteString(w, body)
 	assert.NoError(t, err)
+}
+
+func TestSnapshotPartialSuccess(t *testing.T) {
+	for _, strict := range []bool{true, false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, !strict, body["partial_success"])
+			_, err := io.WriteString(w, `{"job_id":1}`)
+			assert.NoError(t, err)
+		}))
+		t.Cleanup(srv.Close)
+		var opts []ClientOption
+		if strict {
+			opts = append(opts, WithStrictSnapshots())
+		}
+		client, err := NewClient(srv.URL, "example", opts...)
+		require.NoError(t, err)
+		_, err = client.CreateClusterJob(t.Context(), []*Record{testRecord()}, "cluster")
+		require.NoError(t, err)
+	}
 }

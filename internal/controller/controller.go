@@ -120,8 +120,8 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 		return nil, err
 	}
 	dynamic := cfg.NamespaceLabel != "" || len(cfg.Organizations) > 0
-	if dynamic && cfg.BulkClusterSync {
-		slog.Info("Using individual deployment requests for dynamic routing")
+	if (namespace != "" || excludeNamespaces != "") && cfg.BulkClusterSync {
+		slog.Info("Using individual deployment requests for a filtered namespace watch")
 		cfg.BulkClusterSync = false
 	}
 	// Create informer factory
@@ -161,6 +161,9 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 	if cfg.Organization != "" {
 		// Create API client with optional token
 		clientOpts := []deploymentrecord.ClientOption{}
+		if dynamic {
+			clientOpts = append(clientOpts, deploymentrecord.WithStrictSnapshots())
+		}
 		if cfg.APIToken != "" {
 			clientOpts = append(clientOpts, deploymentrecord.WithAPIToken(cfg.APIToken))
 		}
@@ -211,7 +214,8 @@ func New(clientset kubernetes.Interface, metadataAggregator podMetadataAggregato
 	// Only gate informer events when bulk cluster sync is enabled.
 	// When disabled, all pods discovered during informer sync will be
 	// enqueued as individual events.
-	if cfg.BulkClusterSync {
+	// Routed adds stay queued for individual fallback and are deduplicated after success.
+	if cfg.BulkClusterSync && !dynamic {
 		cntrl.syncing.Store(true)
 	}
 
@@ -402,13 +406,15 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	syncClusterPods := c.podInformer.GetIndexer().List()
 	if c.routing != nil && c.routing.app != nil {
 		c.refresh(ctx, syncClusterPods)
-		go c.refreshLoop(ctx)
 	}
 	err := c.processSyncEvents(ctx, syncClusterPods)
 	if err != nil {
 		return fmt.Errorf("sync events failed: %w", err)
 	}
 
+	if c.routing != nil && c.routing.app != nil {
+		go c.refreshLoop(ctx)
+	}
 	slog.Info("Starting workers",
 		"count", workers,
 	)

@@ -67,7 +67,12 @@ The Secret's `private-key` value must contain the base64-encoded PEM expected
 by `GH_APP_PRIVATE_KEY`. Omit `installId` when using `orgs`. Grant Attestations
 read and Artifact metadata write. The chart adds cluster-wide Namespace read
 permissions only when a label key is configured. Set `logicalEnvironment` to
-include unlabeled namespaces. Both dynamic options disable bulk deployment sync.
+include unlabeled namespaces. Cluster-wide startup sync defaults to one snapshot
+per organization, cluster and logical/physical environment. GitHub may retire
+omitted deployments. Check label coverage before upgrading and avoid overlapping
+trackers. Set `config.bulkClusterSync=false` to opt out. Namespace filters and
+exclusions disable snapshots. Empty groups require manual reconciliation after
+downtime.
 See [routing and recovery](../../../README.md#dynamic-deployment-routing).
 
 Mozilla release packages pin `image.repository` and `image.digest` to the

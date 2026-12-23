@@ -121,7 +121,7 @@ func (a *App) Installation(org string, id int64) (*Client, error) {
 		return nil, err
 	}
 	tr.BaseURL = a.base
-	c, err := NewClient(a.base, org, WithTimeout(30))
+	c, err := NewClient(a.base, org, WithTimeout(30), WithStrictSnapshots())
 	if err != nil {
 		return nil, err
 	}
